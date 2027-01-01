@@ -4,6 +4,21 @@ export type Item = {
   name: string
   /** Presentation hint from the server; may be absent. */
   emoji: string | null
+  /** Created by the ask box, so it can be deleted. Built-ins can't. */
+  made?: boolean
+  /** Shows live data from the network; the UI marks those in the second hue. */
+  dynamic?: boolean
+}
+
+/** A background being made on the server, or the last one that was. */
+export type Job = {
+  id: number
+  name: string
+  emoji: string | null
+  state: 'making' | 'done' | 'failed'
+  /** Whether it went on the panel; false if the scene was changed meanwhile. */
+  shown: boolean
+  error: string | null
 }
 
 /** One tunable parameter of an overlay, as described by the server. */
@@ -21,7 +36,6 @@ export type Params = Record<string, ParamValue>
  * the second hue. Optional: a client can be deployed ahead of its server. */
 export type Overlay = Item & {
   params: Record<string, ParamSpec>
-  dynamic?: boolean
 }
 
 /** An overlay selection sent to the panel: its name + any param overrides. */
@@ -41,6 +55,8 @@ export type BackgroundsState = {
   current: string | null
   /** Absent from an older server, null when the server doesn't know. */
   selection?: Selection | null
+  /** Null when nothing has been made since the server started. */
+  job?: Job | null
 }
 
 /** The server's `{ok, error?}` envelope. Errors are surfaced, never swallowed. */
@@ -98,6 +114,7 @@ export type AiStatus = { enabled: boolean; model: string | null }
 
 /** What the model chose, echoed back so the UI reflects the panel immediately. */
 export type AiScene = {
+  job?: undefined
   background: string
   overlays: OverlaySel[]
   brightness?: number
@@ -106,14 +123,23 @@ export type AiScene = {
   note: string
 }
 
+/** Nothing on the shelf fitted, so a new background is being made. The panel is
+ * left alone until it's ready; progress arrives with the normal poll. */
+export type AiMaking = { job: Job; note: string }
+
+/** Delete something the ask box made. */
+export function deleteMade(name: string): Promise<Result> {
+  return request<Result>(`/api/library/${encodeURIComponent(name)}`, { method: 'DELETE' })
+}
+
 export function fetchAiStatus(): Promise<AiStatus> {
   return request<AiStatus>('/api/ai')
 }
 
-/** Describe a scene in words; the server asks Claude to pick from the registry
- * and applies the result through the same path as a button tap. */
-export function askScene(prompt: string): Promise<AiScene> {
-  return request<AiScene>('/api/ai/scene', {
+/** Describe a scene in words; the server has a model pick from the registry and
+ * applies the result like a button tap, or starts making something new. */
+export function askScene(prompt: string): Promise<AiScene | AiMaking> {
+  return request<AiScene | AiMaking>('/api/ai/scene', {
     method: 'POST',
     body: JSON.stringify({ prompt }),
   })

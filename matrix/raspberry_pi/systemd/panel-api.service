@@ -11,13 +11,20 @@ User=mlavinder
 SupplementaryGroups=panel
 Environment=PANEL_SOCK=/run/panel/panel.sock
 # Per-device secrets and personal data — see `.env.example` at the repo root.
-# The ask box key (ANTHROPIC_API_KEY, plus optional PANEL_AI_MODEL / _EFFORT),
+# The ask box credentials (CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN, or
+# ANTHROPIC_API_KEY, plus the optional PANEL_AI_* settings),
 # and the weather overlay's location (PANEL_WEATHER_LAT / _LON / _UNIT), which
 # is kept here rather than in the source because a home coordinate should not
-# be committed. The leading `-` means the file may be absent: no key, no ask
+# be committed. The leading `-` means the file may be absent: no credentials, no ask
 # box; no location, weather shows "--"; everything else unaffected. Kept out of
 # git and out of rsync, so the Pi owns its own copy.
 EnvironmentFile=-/home/mlavinder/delia/.env
+# What the ask box makes. systemd creates /var/lib/delia owned by this user; it
+# is the only place this service can write, and outside the repo so a deploy
+# never touches it.
+StateDirectory=delia
+StateDirectoryMode=0755
+Environment=PANEL_LIBRARY_DIR=/var/lib/delia
 # Serves the API plus the pre-built React client from ../client/dist. The client
 # is built on a dev machine and rsynced; nothing is compiled on the Pi.
 WorkingDirectory=/home/mlavinder/delia/web_app/server

@@ -67,7 +67,7 @@ def test_unknown_layer_type_rejected():
 def test_layers_count_bounds():
     with pytest.raises(ValidationError):
         Scene.model_validate({"name": "x", "layers": []})
-    nine = [{"type": "solid", "color": [0, 0, 0]}] * 9
+    nine = [{"type": "solid", "color": [0, 0, 0]}] * 13
     with pytest.raises(ValidationError):
         Scene.model_validate({"name": "x", "layers": nine})
 

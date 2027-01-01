@@ -9,13 +9,15 @@ Working configuration and rebuild procedure. Keep this in the repo root
 
 | Item | Detail |
 |---|---|
-| Panel | Adafruit 128x64 RGB LED Matrix, 2mm pitch |
+| Panel | Adafruit 128x64 RGB LED Matrix Panel, 2mm pitch (Adafruit ID 6484) |
 | Addressing | 5-address (ABCDE), 1:32 scan — **not** a 4-address panel |
 | Adapter | Adafruit RGB Matrix Bonnet |
-| Pi | Raspberry Pi 3 Model A+ (512MB RAM — matters, see Build) |
+| Pi | Raspberry Pi 3 Model A+ (Adafruit ID 4027; 512MB RAM — matters, see Build), in the official 3 A+ case (ID 4096) |
 | E jumper | Center pad bridged to **8** (correct; selects HUB75 pin 8) |
-| PWM mod | Not installed (no GPIO4→18 jumper) → use `adafruit-hat` |
-| Power | Separate 5V supply, 4A minimum, into the bonnet's DC jack |
+| PWM mod | **Not installed** → `adafruit-hat`. It is a separate jumper *wire* from GPIO 4 to GPIO 18 (Pi header pins 7 and 12) — not the E jumper above, whose "8" is HUB75 pin 8, not a GPIO. With it in and tested (below), `adafruit-hat-pwm` stops the bright lines that flash across large lit areas |
+| Power supply | Adafruit 5V 10A switching power supply (ID 658) |
+| Power lead | 18AWG female DC pigtail, 5.5mm x 2.1mm barrel to bare wire, 1 m / 3.3 ft (sold as a 3-pack, "12V 7A" rated) — the supply's plug goes into the pigtail, its bare ends into the bonnet's screw terminals |
+| Power path | One feed through the bonnet's screw terminals powers **both** the Pi and the panel |
 
 Bonnet GPIO map (per Adafruit):
 
@@ -240,7 +242,16 @@ that is `PANEL_ROTATE=0` in the renderer unit — nothing else changes. Only 0 a
 - **1-Wire conflicts with GPIO 4 (OE).** If you ever enable it, relocate:
   `dtoverlay=w1-gpio gpiopin=19`.
 - **Free GPIOs on the bonnet:** SCL, SDA, RX, TX, 25, MOSI, MISO, SCLK, CE0,
-  CE1, 19. Plus 18 (no PWM mod). GPIO 24 is now in use for E.
+  CE1, 19. Plus 18 (until the PWM mod wires it to 4). GPIO 24 is now in use for E.
+- **Test the PWM jumper before switching to `adafruit-hat-pwm`** — with the
+  mod in, 4 and 18 are one wire, so they always read the same. While the daemon
+  runs with `adafruit-hat-pwm`:
+  ```bash
+  for i in $(seq 50); do echo "$(pinctrl lev 4)$(pinctrl lev 18)"; done | sort | uniq -c
+  ```
+  Only `00`/`11` = good. Any `10`/`01` = the joint isn't conducting: the panel
+  goes completely dark under `adafruit-hat-pwm` (OE floats high), so reflow the
+  joint or go back to `adafruit-hat`.
 - **Don't overclock.** Causes visual glitches on the matrix.
 - **Bracketed paste** mangles multi-line pastes into this shell (`^[[200~`
   prefix, stray trailing `~`). Disable per session: `printf '\e[?2004l'`

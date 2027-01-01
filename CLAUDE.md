@@ -21,7 +21,8 @@ phone -> React client (static, served by the API)
 
 - `matrix/panel/` — the engine package. `matrix/panel/schema.py` is the
   **contract** (Pydantic v2, strict, bounded, discriminated union on layer
-  `type`). Layers: `solid`, `text`, `scroll`, `clock`, `image`, `gif`. Fonts are
+  `type`). Layers: `solid`, `text`, `scroll`, `clock`, `image`, `gif`, `icon`
+  (built-in, see-through, drawn by `icons.py`). Fonts are
   an enum; images/gifs are an `asset_id` (regex, resolved+contained under
   `matrix/assets/`). `renderer.py` is a render loop; `daemon.py` is the trust
   boundary; `backends/` has `rgbmatrix` (real, root) and `mock` (Pillow, for
@@ -29,7 +30,8 @@ phone -> React client (static, served by the API)
 - `web_app/` — the phone UI, a **separate root folder**, itself split
   client/server:
   - `web_app/server/` — Flask (`server.py` routes, `scenes.py` the
-    `BACKGROUNDS` + `OVERLAYS` registry, `ai.py` the optional ask box). A scene
+    `BACKGROUNDS` + `OVERLAYS` registry; `ai.py`, `maker.py`, `recipes.py`,
+    `library.py`, `llm.py` the optional ask box). A scene
     is composed at request time: `compose(background, overlays)` stacks the
     background's layers, then each overlay's layers on top; overlays carry
     per-instance `params` (text/color/font/position) overrides. Unprivileged;
@@ -60,8 +62,10 @@ Runs as two **systemd services, enabled on boot**: `panel-renderer` (root) and
 ## Dev workflow
 
 - Off-Pi, everything runs on the **mock backend** (no GPIO, no fonts on disk):
-  `cd matrix && PANEL_BACKEND=mock .venv/bin/pytest`.
-- Client dev loop: `cd web_app/client && npm run dev` — Vite on :5173 with HMR,
+  `cd matrix && PANEL_BACKEND=mock .venv/bin/pytest`. The server's tests use a
+  fake model and never touch the network:
+  `matrix/.venv/bin/pytest web_app/server/tests`.
+- Client dev loop: `cd web_app/client && pnpm dev` — Vite on :5173 with HMR,
   proxying `/api` to `delia.local:8080` (override with `PANEL_API=…`). So you
   develop the UI against the real daemon without deploying.
 - **Deploy with `./deploy.sh`** (repo root) — don't hand-roll the rsync:
@@ -100,28 +104,61 @@ Runs as two **systemd services, enabled on boot**: `panel-renderer` (root) and
   them as `selection` from `/api/backgrounds`; the client adopts them, which is
   what keeps a background change (or a reload, or a second phone) from
   resetting the overlays.
+  **Live data:** `build` in place of `layers` makes an entry from the network
+  (`weather` and `forecast` overlays, the `flights` background in `flights.py`).
+  It is `dynamic`, wears verdigris in the UI, and the server's refresh thread
+  re-composes it every `refresh_every()` seconds, sending only real changes.
+  Keep slow work out of `build`: `flights.layers` just reads what
+  `flights.poll` found. Coordinates are rounded to 2 decimals before any
+  service sees them, and never logged. An `about` tells the ask box what an
+  entry is. Airline logos are downloaded once into the library as
+  `logo_<code>.gif`; delete those files after changing `flights.draw_logo`.
   The generic "color" background and the global brightness slider are built in,
   not registry entries.
-- **The ask box (`web_app/server/ai.py`) adds no capability.** Claude picks
-  from the registry and nothing else: the JSON Schema it answers in is derived
-  from `list_backgrounds()`/`list_overlays()` per call, so a new background is
-  in its vocabulary with no change to `ai.py`. Its answer goes through the same
-  `_apply()` → `compose()` → daemon path as a button tap and is re-validated
-  there. **Never let it emit raw scene documents** — that would move the
-  vocabulary out of `scenes.py` and make the layer schema the only guard.
-  Optional: no `ANTHROPIC_API_KEY` (in `~/delia/.env` on the Pi, loaded by the
-  unit's `EnvironmentFile=-`) → `/api/ai` reports disabled and the box renders
-  disabled, explaining itself, rather than disappearing.
-  `PANEL_AI_MODEL` overrides the model. Requires `anthropic` on the Pi, which
-  the engine and daemon must never import.
+- **The ask box picks from the shelf, or makes something new — as data, never
+  code.** `web_app/server/ai.py` derives the answer's JSON Schema from
+  `list_backgrounds()`/`list_overlays()` per call, so new items are in its
+  vocabulary with no change there. A pick goes through the same `_apply()` →
+  `compose()` → daemon path as a button tap. When nothing fits, it may return a
+  `new_overlay` (a bounded text/scroll/clock preset; we build the layer) or a
+  `new_background` (a name and a brief). **Never let it emit raw scene
+  documents, paths, or code to run.**
+  - `maker.py` turns a brief into a background in a thread: the model fills in a
+    `Recipe` (`recipes.py`), Pillow draws it on the Pi as a 128x64 GIF.
+    Text models can't do pixel art, so animals and objects are `cutout`s: the
+    image model draws one on a plain background and `cut_out` removes that.
+    **New backgrounds are bright things on black, not fields of colour** — the
+    prompts in `ai.py`, `maker.py` and `recipes._GUIDE` all say so; keep them
+    agreeing.
+    **They are still unless the request asks for movement.** `ai.py` decides that
+    (the model must quote the words that ask, and we check they're in the
+    request); `maker.py` stamps it on the recipe over whatever the designer
+    says, and `recipes.render` then gives one frame instead of a seamless loop.
+    One at a time, `PANEL_AI_DAILY` (20) a day, because there is no login. It is
+    shown when done unless the scene was changed meanwhile.
+  - **To add an effect:** a model with a `make` method in `recipes.py`, its entry
+    in `Effect`, and an example in `_GUIDE` (tests check every example draws,
+    moves and loops). Bounds are clamped, not refused; keep it that way.
+  - `library.py` keeps made items in `/var/lib/delia` (panel-api's
+    `StateDirectory`), outside the repo, so deploys never touch them. The
+    renderer only reads `assets/` there, after the shipped ones. Built-ins win
+    and can't be deleted. **Names have no dashes** — clients split on them.
+  - `llm.py` is the only file that talks to an AI service: Cloudflare Workers AI
+    when `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN` are set, else Claude
+    with `ANTHROPIC_API_KEY` (needs the `anthropic` package; no pictures or
+    cutouts). `PANEL_AI_PROVIDER` forces one; `PANEL_AI_MODEL`
+    overrides the model. Workers AI doesn't guarantee schema-shaped replies, so
+    every reply is validated and retried once with the reason.
+  - No credentials → `/api/ai` reports disabled and the box renders disabled,
+    explaining itself, rather than disappearing.
 - **Secrets and personal data live in `~/delia/.env` on the Pi, never in the
   source.** `.env.example` at the repo root is the template; the real file is
   gitignored *and* rsync-excluded, so a deploy never clobbers it. That is where
-  `ANTHROPIC_API_KEY` and the weather overlay's location
+  the AI credentials and the weather overlay's location
   (`PANEL_WEATHER_LAT`/`_LON`/`_UNIT`) go. **Don't put a coordinate, address,
   SSID, or key back into `scenes.py` as a "default"** — a committed default is
   permanent, and this repo is meant to be shareable. Unset values degrade one
-  feature and log why: no key → ask box disabled, no location → weather `--`.
+  feature and log why: no credentials → ask box disabled, no location → weather `--`.
 - **The UI follows Knurled Studio.** Rules in `~/Desktop/knurled-studio/KNURLED.md`;
   the design layer is **vendored** into `web_app/client/src/styles/` because
   delia is a separate repo that rsyncs to a Pi and cannot resolve a
@@ -132,7 +169,7 @@ Runs as two **systemd services, enabled on boot**: `panel-renderer` (root) and
   only. **`global.css` must be imported first** — it declares the layer order,
   and a layer named before that declaration is pinned where it lands.
   Verdigris is reserved for what leaves the device, which here is exactly the
-  overlays `/api/overlays` flags `dynamic`. Verify with the studio's own lint,
+  items the API flags `dynamic`. Verify with the studio's own lint,
   which needs nothing installed here:
   `cd ../knurled-studio && npx stylelint --config packages/stylelint-config/index.js "…/web_app/client/src/**/*.css"`.
 - **WiFi is config-driven, not hand-typed `nmcli`.** The networks the Pi knows
@@ -160,7 +197,7 @@ Runs as two **systemd services, enabled on boot**: `panel-renderer` (root) and
   Schema colors are normal RGB; the backend corrects the order. Don't "fix"
   colors by swapping channels in scenes.
 - **Panel config lives in ONE place:** `matrix/panel/backends/rgbmatrix.py` —
-  stock `adafruit-hat`, `multiplexing=0`, E on **GPIO 24** (bonnet "8" pad
+  `adafruit-hat` (software-timed OE: large lit areas flash bright lines; `adafruit-hat-pwm` fixes that only once the GPIO4→18 jumper tests good — a bad joint makes the panel go DARK; see `led-matrix-setup.md`), `multiplexing=0`, E on **GPIO 24** (bonnet "8" pad
   soldered), and `Rotate:180` because the panel hangs upside down in its frame
   (`PANEL_ROTATE=0` if it is ever remounted upright). The rotation is a pixel
   mapper at the very bottom, so **scenes always use ordinary top-left

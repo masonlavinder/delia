@@ -55,7 +55,18 @@ class RGBMatrixBackend:
         opts.cols = 128
         opts.chain_length = 1
         opts.parallel = 1
-        opts.hardware_mapping = "adafruit-hat"
+        # "adafruit-hat" times OE with a software loop on GPIO 4; any stall in that
+        # loop (memory-bus contention from the other cores) holds a row lit too
+        # long and it flashes as a bright line across lit areas, at any colour or
+        # brightness. "adafruit-hat-pwm" drives OE from the hardware PWM on GPIO 18
+        # instead, which fixes that — but ONLY with the GPIO4->18 jumper actually
+        # conducting. Without it OE floats high and the panel is completely DARK.
+        # Check the jumper first (led-matrix-setup.md, "PWM mod"), then set
+        # PANEL_HARDWARE_MAPPING=adafruit-hat-pwm. Both mappings carry the E-on-24
+        # patch; the PWM one also needs audio off, which it is.
+        opts.hardware_mapping = os.environ.get("PANEL_HARDWARE_MAPPING", "adafruit-hat")
+        # Optional cap: a steady refresh hides the odd late frame. 0 = uncapped.
+        opts.limit_refresh_rate_hz = int(os.environ.get("PANEL_LIMIT_REFRESH_HZ", "0"))
         opts.gpio_slowdown = int(os.environ.get("PANEL_GPIO_SLOWDOWN", "2"))
         self.brightness = int(os.environ.get("PANEL_BRIGHTNESS", "40"))
         opts.brightness = self.brightness

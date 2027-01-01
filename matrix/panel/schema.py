@@ -51,6 +51,19 @@ class Anchor(StrEnum):
     CENTER = "center"
 
 
+class IconName(StrEnum):
+    """Icons drawn by panel/icons.py."""
+
+    SUN = "sun"
+    PARTLY = "partly"
+    CLOUD = "cloud"
+    FOG = "fog"
+    RAIN = "rain"
+    SNOW = "snow"
+    STORM = "storm"
+    PLANE = "plane"
+
+
 class Direction(StrEnum):
     LEFT = "left"
     RIGHT = "right"
@@ -62,7 +75,7 @@ class Fit(StrEnum):
     COVER = "cover"
 
 
-ALL_LAYER_TYPES: tuple[str, ...] = ("solid", "text", "scroll", "clock", "image", "gif")
+ALL_LAYER_TYPES: tuple[str, ...] = ("solid", "text", "scroll", "clock", "image", "gif", "icon")
 
 # Generous sanity bounds on coordinates; per-device panel bounds are enforced
 # separately by validate_scene() against Capabilities.
@@ -162,8 +175,19 @@ class GifLayer(_StrictLayer):
     fps: int = Field(default=15, ge=1, le=60)
 
 
+class IconLayer(_StrictLayer):
+    """A built-in icon, see-through around its shape. x/y is always its centre."""
+
+    type: Literal["icon"] = "icon"
+    name: IconName
+    x: int = Field(default=64, **_COORD)
+    y: int = Field(default=32, **_COORD)
+    color: Color | None = None                      # plane only; weather has its own
+    heading: int = Field(default=0, ge=0, le=359)   # plane only; 0 is up
+
+
 Layer = Annotated[
-    Union[SolidLayer, TextLayer, ScrollLayer, ClockLayer, ImageLayer, GifLayer],
+    Union[SolidLayer, TextLayer, ScrollLayer, ClockLayer, ImageLayer, GifLayer, IconLayer],
     Field(discriminator="type"),
 ]
 
@@ -177,7 +201,7 @@ class Scene(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(pattern=_SLUG_PATTERN)
-    layers: list[Layer] = Field(min_length=1, max_length=8)  # back-to-front
+    layers: list[Layer] = Field(min_length=1, max_length=12)  # back-to-front
     duration_s: int | None = Field(default=None, ge=1, le=86400)
     brightness: int | None = Field(default=None, ge=1, le=100)
 
@@ -277,6 +301,7 @@ if __name__ == "__main__":
 __all__ = [
     "FontName", "Align", "Direction", "Fit", "Color",
     "SolidLayer", "TextLayer", "ScrollLayer", "ClockLayer", "ImageLayer", "GifLayer",
+    "IconLayer", "IconName",
     "Layer", "Scene", "Capabilities", "PANEL_CAPABILITIES",
     "ALL_LAYER_TYPES", "SceneCapabilityError", "validate_scene",
     "export_schema", "ValidationError",

@@ -56,7 +56,7 @@ mkpath() { printf -- '--rsync-path=mkdir -p %q && rsync' "$1"; }
 
 build_client() {
   say "building client"
-  (cd "$REPO/web_app/client" && npm run build)
+  (cd "$REPO/web_app/client" && pnpm install --frozen-lockfile && pnpm build)
 }
 
 push_client() {

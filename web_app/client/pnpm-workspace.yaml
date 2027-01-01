@@ -1,0 +1,3 @@
+# pnpm runs no package's install script unless it's listed. Vite needs esbuild's.
+allowBuilds:
+  esbuild: true

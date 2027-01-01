@@ -19,9 +19,15 @@ from typing import Any
 from PIL import Image
 
 from .backends.base import LoadedFont, MatrixBackend
+from . import icons
 from .schema import Align, Anchor, Capabilities, Direction, Fit, Scene
 
 DEFAULT_ASSETS_DIR = "/home/mlavinder/delia/matrix/assets"
+DEFAULT_LIBRARY_DIR = "/var/lib/delia/assets"   # GIFs the ask box made; written by panel-api
+# Frames are held decoded (24 KB each on this panel) and the Pi has 512 MB. The
+# library is written by an unprivileged process, so this root one bounds it.
+MAX_GIF_FRAMES = 600
+MAX_GIF_PIXELS = 1024 * 1024
 _UNSET = object()
 
 
@@ -50,6 +56,19 @@ def fit_image(img: Image.Image, fit: Fit, W: int, H: int) -> Image.Image:
     im = img.resize((nw, nh))
     left, top = (nw - W) // 2, (nh - H) // 2
     return im.crop((left, top, left + W, top + H))
+
+
+def _unmerge(frames: list, durations: list[int]) -> list:
+    """Undo GIF frame merging. Encoders store a run of identical frames as one
+    long one, but playback here is by frame index at the layer's fps, so without
+    this a held pause would flash past in a single tick."""
+    tick = min(durations)
+    if tick <= 0:
+        return frames
+    out: list = []
+    for frame, duration in zip(frames, durations):
+        out += [frame] * round(duration / tick)     # the same object, so no extra memory
+    return out[:MAX_GIF_FRAMES]
 
 
 # --- prepared scene --------------------------------------------------------
@@ -128,9 +147,18 @@ def _r_gif(c, item, elapsed, caps):
         c.set_image(frames[idx], item.layer.x, item.layer.y)
 
 
+def _r_icon(c, item, elapsed, caps):
+    L = item.layer
+    color = L.color.as_tuple() if L.color else (255, 255, 255)
+    for dx, dy, rgb in icons.pixels(L.name.value, color, L.heading):
+        x, y = L.x + dx, L.y + dy
+        if 0 <= x < caps.width and 0 <= y < caps.height:
+            c.set_pixel(x, y, rgb)
+
+
 _RENDERERS = {
     "solid": _r_solid, "text": _r_text, "scroll": _r_scroll,
-    "clock": _r_clock, "image": _r_image, "gif": _r_gif,
+    "clock": _r_clock, "image": _r_image, "gif": _r_gif, "icon": _r_icon,
 }
 
 
@@ -138,10 +166,12 @@ _RENDERERS = {
 
 class Renderer:
     def __init__(self, backend: MatrixBackend, caps: Capabilities,
-                 assets_dir: str | None = None):
+                 assets_dir: str | None = None, library_dir: str | None = None):
         self.backend = backend
         self.caps = caps
         self.assets_dir = assets_dir or os.environ.get("PANEL_ASSETS_DIR", DEFAULT_ASSETS_DIR)
+        self.library_dir = library_dir or os.environ.get("PANEL_LIBRARY_ASSETS_DIR",
+                                                         DEFAULT_LIBRARY_DIR)
         # brightness a scene reverts to when it doesn't set its own
         self.default_brightness = getattr(backend, "brightness", 100)
         self._lock = threading.Lock()
@@ -168,22 +198,31 @@ class Renderer:
         raise FileNotFoundError(f"asset not found: {asset_id}")
 
     def _load_gif_frames(self, asset_id: str, fit: Fit) -> list[Image.Image]:
-        base = os.path.realpath(self.assets_dir)
-        path = os.path.realpath(os.path.join(base, asset_id + ".gif"))
-        if not (path == base or path.startswith(base + os.sep)) or not os.path.isfile(path):
-            raise FileNotFoundError(f"gif asset not found: {asset_id}")
-        gif = Image.open(path)
+        gif = Image.open(self._find_gif(asset_id), formats=("GIF",))
+        if gif.width * gif.height > MAX_GIF_PIXELS:
+            raise ValueError(f"gif too large: {asset_id}")
         frames: list[Image.Image] = []
+        durations: list[int] = []
         try:
-            while True:
+            while len(frames) < MAX_GIF_FRAMES:
                 frames.append(fit_image(gif.copy().convert("RGB"), fit,
                                         self.caps.width, self.caps.height))
+                durations.append(gif.info.get("duration") or 0)
                 gif.seek(gif.tell() + 1)
         except EOFError:
             pass
         if not frames:
             raise ValueError(f"gif has no frames: {asset_id}")
-        return frames
+        return _unmerge(frames, durations)
+
+    def _find_gif(self, asset_id: str) -> str:
+        """Shipped assets first, so nothing in the library can stand in for one."""
+        for directory in (self.assets_dir, self.library_dir):
+            base = os.path.realpath(directory)
+            path = os.path.realpath(os.path.join(base, asset_id + ".gif"))
+            if path.startswith(base + os.sep) and os.path.isfile(path):
+                return path
+        raise FileNotFoundError(f"gif asset not found: {asset_id}")
 
     def prepare(self, scene: Scene) -> _Prepared:
         items = []
@@ -221,9 +260,12 @@ class Renderer:
         with self._lock:
             if self._pending is _UNSET:
                 return
-            self._active = self._pending
+            before, self._active = self._active, self._pending
             self._pending = _UNSET
-            self._active_start = now
+            # The same scene with new details (a slider, fresh live data) carries
+            # on from where it was, rather than restarting its animation.
+            if not (before and self._active and before.scene.name == self._active.scene.name):
+                self._active_start = now
         if self._active is not None:
             b = self._active.scene.brightness   # per-scene override, else default (no stick)
             self.backend.set_brightness(b if b is not None else self.default_brightness)

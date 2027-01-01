@@ -3,6 +3,7 @@ import json
 import os
 import signal
 import socket
+import tempfile
 import threading
 import time
 
@@ -33,9 +34,16 @@ def _readline(sock):
 
 
 @pytest.fixture
-def daemon(tmp_path, monkeypatch):
+def sock_dir():
+    """tmp_path is too long for a socket on macOS, which caps the path at 104."""
+    with tempfile.TemporaryDirectory(prefix="panel", dir="/tmp") as path:
+        yield path
+
+
+@pytest.fixture
+def daemon(sock_dir, monkeypatch):
     monkeypatch.setenv("PANEL_BACKEND", "mock")
-    sock = str(tmp_path / "panel.sock")
+    sock = os.path.join(sock_dir, "panel.sock")
     d = Daemon(sock_path=sock)
     t = threading.Thread(target=d.run, daemon=True)
     t.start()
@@ -108,9 +116,9 @@ def test_oversized_line_rejected_without_parsing(daemon):
     assert resp["ok"] is False and "too long" in resp["error"]
 
 
-def test_sigterm_clean_shutdown(tmp_path, monkeypatch):
+def test_sigterm_clean_shutdown(sock_dir, monkeypatch):
     monkeypatch.setenv("PANEL_BACKEND", "mock")
-    sock = str(tmp_path / "p.sock")
+    sock = os.path.join(sock_dir, "p.sock")
     d = Daemon(sock_path=sock)
     t = threading.Thread(target=d.run, daemon=True)
     t.start()

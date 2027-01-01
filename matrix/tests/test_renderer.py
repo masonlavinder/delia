@@ -181,3 +181,62 @@ def test_center_anchor_stays_on_panel():
     r.render_frame(0.0)
     x0, x1, y0, _ = _lit_box(r.backend.last_frame, (255, 255, 255))
     assert x1 == 127 and x0 == 78 and y0 == 0
+
+
+def _gif(path, frames, **kw):
+    path.parent.mkdir(exist_ok=True)
+    frames[0].save(path, save_all=True, append_images=frames[1:], duration=80, loop=0, **kw)
+
+
+def test_library_gifs_load_but_never_replace_shipped_ones(tmp_path):
+    red, blue = (Image.new("RGB", (128, 64), c) for c in ((255, 0, 0), (0, 0, 255)))
+    _gif(tmp_path / "shipped" / "a.gif", [red])
+    _gif(tmp_path / "library" / "a.gif", [blue])
+    _gif(tmp_path / "library" / "gen_b.gif", [blue])
+    _gif(tmp_path / "secret.gif", [blue])
+    (tmp_path / "library" / "link.gif").symlink_to(tmp_path / "secret.gif")
+    r = Renderer(MockBackend(128, 64), PANEL_CAPABILITIES, assets_dir=str(tmp_path / "shipped"),
+                 library_dir=str(tmp_path / "library"))
+    assert r._load_gif_frames("a", Fit.COVER)[0].getpixel((0, 0))[0] > 200
+    assert r._load_gif_frames("gen_b", Fit.COVER)[0].getpixel((0, 0))[2] > 200
+    with pytest.raises(FileNotFoundError):
+        r._load_gif_frames("link", Fit.COVER)       # points outside the library
+
+
+def test_gif_pauses_keep_their_length(tmp_path):
+    """Pillow stores a run of identical frames as one long frame."""
+    dark, flash = Image.new("RGB", (128, 64)), Image.new("RGB", (128, 64), (255, 255, 255))
+    _gif(tmp_path / "storm.gif", [dark] * 10 + [flash] + [dark] * 5)
+    frames = renderer(str(tmp_path))._load_gif_frames("storm", Fit.COVER)
+    lit = [i for i, f in enumerate(frames) if f.getpixel((0, 0))[0] > 200]
+    assert len(frames) == 16 and lit == [10]
+
+
+def test_icons_are_see_through_and_clip_at_the_edges():
+    from panel import icons
+    from panel.schema import IconName
+    assert {i.value for i in IconName} == set(icons.NAMES)
+    for name in icons.NAMES:
+        r = renderer()
+        r.set_scene(scene([{"type": "solid", "color": [1, 2, 3]},
+                           {"type": "icon", "name": name, "x": 64, "y": 32},
+                           {"type": "icon", "name": name, "x": 0, "y": 64}]))
+        r.render_frame(0.0)
+        near = r.backend.last_frame.crop((54, 22, 74, 42))
+        colors = {c for _, c in near.getcolors()}
+        assert (1, 2, 3) in colors and len(colors) > 1
+
+
+def test_same_scene_updated_keeps_its_place():
+    r = renderer()
+    def scroll(name, color):
+        return Scene.model_validate({"name": name, "layers": [
+            {"type": "scroll", "content": "hi", "color": color, "speed_px_s": 20}]})
+    r.set_scene(scroll("a", [255, 0, 0]))
+    r.render_frame(0.0)
+    r.set_scene(scroll("a", [0, 255, 0]))
+    r.render_frame(3.0)
+    assert r._active_start == 0.0 and r.backend.last_frame.getbbox()
+    r.set_scene(scroll("b", [0, 255, 0]))
+    r.render_frame(4.0)
+    assert r._active_start == 4.0

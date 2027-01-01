@@ -8,7 +8,13 @@ web_app/
 ├── server/          Flask — the control API + static host for the built client
 │   ├── server.py    routes; talks to the renderer daemon via panel.client
 │   ├── scenes.py    the BACKGROUNDS + OVERLAYS registry (add scenes here)
-│   └── ai.py        optional: a typed sentence -> a pick from that registry
+│   ├── ai.py        optional: a typed sentence -> a pick, or a request for something new
+│   ├── flights.py   live flight tracker: the nearest plane overhead
+│   ├── maker.py     makes a new background, in a thread
+│   ├── recipes.py   what one can be made of, and the Pillow code that draws it
+│   ├── library.py   keeps made items in /var/lib/delia
+│   ├── llm.py       the only file that talks to an AI service
+│   └── tests/       fake model, no network
 └── client/          React + TypeScript + Vite
     ├── src/
     │   ├── App.tsx          layout + status readout
@@ -47,53 +53,66 @@ The client hardcodes no scene list. Adding a scene is a one-file change in
 
 | | |
 |---|---|
-| `GET /api/backgrounds` | `{backgrounds: [{name, emoji}], current: string \| null}` |
-| `GET /api/overlays` | `{overlays: [{name, emoji, params, dynamic}]}` — `params` is the editable spec (`text`/`color`/`font`/`int`) |
+| `GET /api/backgrounds` | `{backgrounds: [{name, emoji, made}], current, selection, job}` — `job` is the background being made, or the last one |
+| `GET /api/overlays` | `{overlays: [{name, emoji, params, dynamic, made}]}` — `params` is the editable spec (`text`/`color`/`font`/`int`) |
 | `POST /api/scene` | `{background, overlays[], brightness?, color?}` → `{ok}`; `400` unknown name, `503` daemon down |
 | `POST /api/brightness` | `{value}` (1–100) → `{ok}` |
 | `POST /api/off` | `{ok}`; `503` daemon down |
 | `GET /api/ai` | `{enabled, model}` — whether the ask box should exist |
-| `POST /api/ai/scene` | `{prompt}` → the applied selection + `note`; `503` when disabled |
+| `POST /api/ai/scene` | `{prompt}` → the applied selection + `note`; or `202` + `job` when it's making a background; `429` when busy or over the daily limit; `503` when disabled |
+| `DELETE /api/library/<name>` | deletes something the ask box made; `404` for built-ins |
 
 Any non-`/api/` path falls back to `index.html` (SPA shell). Unknown `/api/`
 paths return JSON `404`, not HTML.
 
 ## Ask (optional)
 
-`ai.py` turns "make it look like a thunderstorm" into a scene. It is a second
-*front-end* to `compose()`, not a second way in:
+`ai.py` turns "make it look like a thunderstorm" into a scene. The model can:
 
-- Claude only ever **picks from the registry**. The JSON Schema it must answer
-  in is derived from `list_backgrounds()` / `list_overlays()` at call time, so
-  its vocabulary tracks `scenes.py` automatically — add a background there and
-  it can use it, no rebuild, same as the client.
-- Each overlay gets its own param shape from `_params_for`, so the model can't
-  set `x` on `label` (a scroll layer has no `x`, and the daemon would reject
-  the whole scene for it).
-- Numbers are clamped and hex is parsed in `_to_request` before anything is
-  composed — JSON Schema can't express `minimum`, so one silly coordinate
-  can't sink a scene.
-- The result goes through the same `_apply()` as a button tap, and the daemon
-  re-validates it like anything else. The model is just another untrusted
-  client of the socket.
+- **Pick from the registry.** The JSON Schema it answers in is derived from
+  `list_backgrounds()` / `list_overlays()` at call time, so its vocabulary
+  tracks the shelf, made items included. Each overlay gets its own param shape
+  from `_params_for`. Numbers are clamped and hex parsed in `_to_request`.
+- **Save an overlay:** a text, scroll or clock preset. It supplies the words and
+  the look; we build the layer.
+- **Ask for a background** with a name and a brief. `maker.py` has the model fill
+  in a *recipe* — a base (black, gradient, or a still from an image model) plus
+  up to six effects, including subjects the image model draws and we cut out — and
+  `recipes.py` draws it with Pillow into a GIF. It is a
+  still picture unless the request asks for movement ("a goldfish swimming
+  across"), which makes it a loop.
+  The model never writes code; a recipe is bounded data.
 
-Off by default. Give the server a key and restart:
+The panel keeps playing while a background is made, then switches to it, unless
+someone changed the scene meanwhile. One at a time and 20 a day
+(`PANEL_AI_DAILY`), failed attempts included, since the site has no login.
 
-```bash
-# on the Pi
-printf 'ANTHROPIC_API_KEY=sk-ant-...\n' >> ~/delia/.env && chmod 600 ~/delia/.env
-sudo pip3 install --break-system-packages anthropic
-sudo systemctl restart panel-api
-```
+Everything goes through the same `_apply()` as a button tap, and the daemon
+re-validates it. The model is just another untrusted client of the socket.
 
-`.env` is gitignored *and* rsync-excluded — the Pi owns its own copy. With no
-key, `/api/ai` reports `enabled: false`; the box is still rendered but disabled,
-saying so in its placeholder — a control that explains why it's dead beats one
-that silently isn't there.
+Made items live in `/var/lib/delia` (`index.json`, with each recipe, and
+`assets/gen_*.gif`). Deploys don't touch it. To back it up:
+`scp -r mlavinder@delia.local:/var/lib/delia .`
 
-Tunables (same `.env`): `PANEL_AI_MODEL` (default `claude-opus-5`;
-`claude-haiku-4-5` is faster and cheaper), `PANEL_AI_EFFORT` (default `low`),
-`PANEL_AI_TIMEOUT`.
+Off until the server has credentials. Either Cloudflare Workers AI (an account
+ID and an API token with Workers AI permission) or Claude (an API key and the
+`anthropic` package, without pictures). See `.env.example`. With
+neither, the box is still rendered but disabled, saying so in its placeholder —
+a control that explains why it's dead beats one that silently isn't there.
+
+## Live data
+
+| | Source | Refreshed |
+|---|---|---|
+| `weather`, `forecast` overlays | [Open-Meteo](https://open-meteo.com) | every 10 minutes |
+| `flights` background | positions from [adsb.lol](https://adsb.lol) (ODbL), or [adsb.fi](https://adsb.fi) as a fallback; airline and route from [adsbdb](https://www.adsbdb.com); logos from Google Flights, each downloaded once | every 15 seconds while it's showing |
+
+All are free without a key. The flight sources are community-run and adsb.fi's is
+for personal, non-commercial use. Each is sent your location rounded to two
+decimals (about 1 km), except adsbdb, which only gets the flight's callsign, and the logo host, which
+only gets the airline's code.
+Altitude is green when climbing and orange when descending, and the plane points
+the way it's heading, with north up.
 
 ## `.env` — per-device secrets and personal data
 
@@ -107,8 +126,8 @@ Two things live there:
 
 | Variable | Without it |
 |---|---|
-| `ANTHROPIC_API_KEY` | ask box renders disabled, explains why |
-| `PANEL_WEATHER_LAT` / `PANEL_WEATHER_LON` | weather overlay shows `--` |
+| `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN`, or `ANTHROPIC_API_KEY` | ask box renders disabled, explains why |
+| `PANEL_WEATHER_LAT` / `PANEL_WEATHER_LON` | weather shows `--`, no weather icon, and flights asks for a location |
 
 **The weather location is not in the source on purpose.** A home
 latitude/longitude is personal data, and anything committed to a repo is
@@ -188,16 +207,16 @@ Flask instance, so you develop against the actual daemon:
 python3 web_app/server/server.py
 
 # 2. the client — opens on :5173, reachable from your phone (host: true)
-cd web_app/client && npm install && npm run dev
+cd web_app/client && pnpm install && pnpm dev
 ```
 
 The proxy target defaults to `http://delia.local:8080`. Override it:
 
 ```bash
-PANEL_API=http://localhost:8080 npm run dev
+PANEL_API=http://localhost:8080 pnpm dev
 ```
 
-`npm run build` runs `tsc -b` first, so type errors fail the build.
+`pnpm build` runs `tsc -b` first, so type errors fail the build.
 
 ## Deploy
 
