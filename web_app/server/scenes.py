@@ -15,6 +15,9 @@ Overlays are tunable: each exposes an editable-parameter spec (text / color /
 font / position) derived from its layer, and callers can pass per-overlay overrides
 that get applied before compositing. The daemon re-validates everything.
 
+Things the ask box has made live in library.py, not here. They are merged in at
+lookup time; the built-ins below always win and can't be replaced or deleted.
+
 Everything here must stay expressible in matrix/panel/schema.py (the contract).
 Backgrounds are pure black where unlit -> those pixels stay OFF (a dark tint
 would dimly light the whole panel).
@@ -23,6 +26,11 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
+import time
+
+import flights
+import library
 
 log = logging.getLogger(__name__)
 
@@ -111,15 +119,22 @@ def _apply_params(layer: dict, params: dict | None) -> dict:
 # changes; the reason is in the journal.
 
 
-def _env_coord(name: str) -> float | None:
+def _env_number(name: str) -> float | None:
     raw = os.environ.get(name, "").strip()
     if not raw:
         return None
     try:
         return float(raw)
     except ValueError:
-        log.warning("%s=%r is not a number — weather overlay will show '--'", name, raw)
+        log.warning("%s is not a number — ignoring it", name)
         return None
+
+
+def _env_coord(name: str) -> float | None:
+    """Two decimals, about 1 km: plenty for weather and planes, and it's all the
+    services we ask ever learn about where this is."""
+    value = _env_number(name)
+    return None if value is None else round(value, 2)
 
 
 WEATHER_LAT = _env_coord("PANEL_WEATHER_LAT")
@@ -137,7 +152,13 @@ _WEATHER_TEMPLATE = {"type": "text", "content": "--", "font": "7x13",
                      "color": [255, 255, 255], "anchor": "center", "x": 110, "y": 7}
 
 
-def _fetch_temp() -> int:
+_FORECAST_TTL_S = 600
+_forecast_lock = threading.Lock()
+_forecast: dict = {"until": 0.0, "value": None}
+
+
+def _fetch_forecast() -> dict:
+    """Now's temperature and the day's weather code."""
     if WEATHER_LAT is None or WEATHER_LON is None:
         raise RuntimeError("no weather location configured (PANEL_WEATHER_LAT/LON)")
     import requests  # server-only dep; not needed by the schema/daemon
@@ -145,26 +166,83 @@ def _fetch_temp() -> int:
         "https://api.open-meteo.com/v1/forecast"
         f"?latitude={WEATHER_LAT}&longitude={WEATHER_LON}"
         f"&current=temperature_2m&temperature_unit={WEATHER_UNIT}"
+        "&daily=weather_code&forecast_days=1&timezone=auto"
     )
-    return round(requests.get(url, timeout=8).json()["current"]["temperature_2m"])
+    body = requests.get(url, timeout=8).json()
+    return {"temp": round(body["current"]["temperature_2m"]),
+            "code": int(body["daily"]["weather_code"][0])}
+
+
+def _weather() -> dict | None:
+    """The forecast, shared by both weather overlays and kept for ten minutes, so
+    dragging a slider doesn't ask again on every step. None when unavailable."""
+    with _forecast_lock:
+        if time.monotonic() >= _forecast["until"]:
+            try:
+                _forecast.update(value=_fetch_forecast(),
+                                 until=time.monotonic() + _FORECAST_TTL_S - 10)
+            except Exception:       # network hiccup -> placeholder, never crash a scene
+                _forecast.update(value=None, until=time.monotonic() + 30)
+        return _forecast["value"]
 
 
 def _weather_layers(params: dict | None = None) -> list[dict]:
     layer = _apply_params(dict(_WEATHER_TEMPLATE), params)
     unit = "F" if WEATHER_UNIT == "fahrenheit" else "C"
-    try:
-        layer["content"] = f"{_fetch_temp()}{unit}"
-    except Exception:
-        layer["content"] = "--"   # network hiccup -> placeholder, never crash a scene
+    now = _weather()
+    layer["content"] = f"{now['temp']}{unit}" if now else "--"
     return [layer]
+
+
+# The day's weather as a picture, across from the temperature.
+_FORECAST_TEMPLATE = {"type": "icon", "name": "partly", "x": 10, "y": 9}
+
+
+def _weather_icon(code: int) -> str:
+    """WMO weather code -> one of our icons."""
+    if code <= 1:
+        return "sun"
+    if code == 2:
+        return "partly"
+    if code == 3:
+        return "cloud"
+    if code in (45, 48):
+        return "fog"
+    if code in (71, 73, 75, 77, 85, 86):
+        return "snow"
+    return "storm" if code >= 95 else "rain"
+
+
+def _forecast_layers(params: dict | None = None) -> list[dict]:
+    day = _weather()
+    if day is None:
+        return []       # the temperature beside it already shows "--"
+    layer = _apply_params(dict(_FORECAST_TEMPLATE), params)
+    layer["name"] = _weather_icon(day["code"])
+    return [layer]
+
+
+# --- flights ----------------------------------------------------------------
+# Same location as the weather. See flights.py for where the data comes from.
+FLIGHT_MILES = max(1.0, min(_env_number("PANEL_FLIGHT_MILES") or 15.0, 100.0))
+
+
+def _flight_layers() -> list[dict]:
+    return flights.layers(WEATHER_LAT is not None and WEATHER_LON is not None,
+                          FLIGHT_MILES, metric=WEATHER_UNIT != "fahrenheit")
 
 
 # --- BACKGROUNDS -----------------------------------------------------------
 # Add a new background (gif/image/solid) here. `brightness` is optional per-bg.
+# `build` in place of `layers` makes one from live data, and `about` tells the ask
+# box what it is when the name alone doesn't.
 BACKGROUNDS: dict[str, dict] = {
     "black": {"emoji": "⬛", "layers": [
         {"type": "solid", "color": [0, 0, 0]},
     ]},
+    "flights": {"emoji": "✈️", "brightness": 40, "build": _flight_layers,
+                "about": "live flight tracker: the nearest plane overhead, its airline, "
+                         "route, type, altitude and speed"},
     "plasma": {"emoji": "🌀", "brightness": 20, "layers": [
         {"type": "gif", "asset_id": "plasma", "fit": "cover", "fps": 15},
     ]},
@@ -201,6 +279,15 @@ BACKGROUNDS: dict[str, dict] = {
     "ghost": {"emoji": "👻", "brightness": 35, "layers": [
         {"type": "gif", "asset_id": "ghost", "fit": "cover", "fps": 14},
     ]},
+    "snow": {"emoji": "❄️", "layers": [
+        {"type": "gif", "asset_id": "snow", "fit": "cover", "fps": 12},
+    ]},
+    "tree": {"emoji": "🎄", "brightness": 35, "layers": [
+        {"type": "gif", "asset_id": "tree", "fit": "cover", "fps": 12},
+    ]},
+    "lights": {"emoji": "💡", "brightness": 35, "layers": [
+        {"type": "gif", "asset_id": "lights", "fit": "cover", "fps": 12},
+    ]},
 }
 
 # --- OVERLAYS --------------------------------------------------------------
@@ -233,13 +320,37 @@ OVERLAYS: dict[str, dict] = {
     # applies the same tunable overrides. `template` describes its editable params
     # without a network round-trip. The server re-composes weather-bearing scenes
     # periodically so the temp stays fresh.
-    "weather": {"emoji": "🌡️", "build": _weather_layers, "template": _WEATHER_TEMPLATE},
+    "weather": {"emoji": "🌡️", "build": _weather_layers, "template": _WEATHER_TEMPLATE,
+                "about": "the temperature now"},
+    "forecast": {"emoji": "🌤️", "build": _forecast_layers, "template": _FORECAST_TEMPLATE,
+                 "about": "an icon of today's weather"},
 }
+
+
+# The daemon accepts 12 layers a scene (matrix/panel/schema.py).
+MAX_LAYERS = 12
+
+
+def all_backgrounds() -> dict[str, dict]:
+    """Built-ins first, then what the ask box has made."""
+    made = library.items("background")
+    return {**BACKGROUNDS, **{n: b for n, b in made.items() if n not in BACKGROUNDS}}
+
+
+def all_overlays() -> dict[str, dict]:
+    made = library.items("overlay")
+    return {**OVERLAYS, **{n: o for n, o in made.items() if n not in OVERLAYS}}
+
+
+def reserved_names() -> set[str]:
+    """Names a made item can't take. One namespace for both kinds, because a
+    scene's name joins them and clients split it back apart."""
+    return {"color", *BACKGROUNDS, *OVERLAYS}
 
 
 def _slug(text: str) -> str:
     out = "".join(c if (c.isalnum() or c in "-_") else "-" for c in text.lower())
-    return out.strip("-") or "scene"
+    return out[:64].strip("-_") or "scene"      # 64: the schema's limit
 
 
 def norm_overlays(overlays: list | None) -> list[tuple[str, dict]]:
@@ -265,13 +376,14 @@ def compose(background: str, overlays: list | None = None,
         layers = [{"type": "solid", "color": color or [0, 0, 0]}]
         bg_brightness = None
     else:
-        if background not in BACKGROUNDS:
+        bg = all_backgrounds().get(background)
+        if bg is None:
             raise KeyError(f"unknown background: {background!r}")
-        bg = BACKGROUNDS[background]
-        layers = [dict(layer) for layer in bg["layers"]]
+        layers = bg["build"]() if "build" in bg else [dict(layer) for layer in bg["layers"]]
         bg_brightness = bg.get("brightness")
+    registry = all_overlays()
     for name, params in pairs:
-        ov = OVERLAYS.get(name)
+        ov = registry.get(name)
         if ov is None:
             raise KeyError(f"unknown overlay: {name!r}")
         if "build" in ov:
@@ -281,6 +393,8 @@ def compose(background: str, overlays: list | None = None,
             if ov_layers:
                 _apply_params(ov_layers[0], params)  # overrides land on the primary layer
         layers += ov_layers
+    if len(layers) > MAX_LAYERS:
+        raise ValueError("too many overlays at once — turn one off")
 
     names = [name for name, _ in pairs]
     scene = {"name": _slug("-".join([background, *names])), "layers": layers}
@@ -291,7 +405,10 @@ def compose(background: str, overlays: list | None = None,
 
 
 def list_backgrounds() -> list[dict]:
-    return [{"name": n, "emoji": b.get("emoji")} for n, b in BACKGROUNDS.items()]
+    """`made` marks what the ask box created, which the UI can delete."""
+    return [{"name": n, "emoji": b.get("emoji"), "made": n not in BACKGROUNDS,
+             "dynamic": "build" in b, "about": b.get("about")}
+            for n, b in all_backgrounds().items()]
 
 
 def list_overlays() -> list[dict]:
@@ -302,15 +419,27 @@ def list_overlays() -> list[dict]:
     the overlay rather than as a hardcoded name in the client.
     """
     out = []
-    for n, o in OVERLAYS.items():
+    for n, o in all_overlays().items():
         dynamic = "build" in o
         template = o["template"] if "template" in o else o["layers"][0]
         out.append({"name": n, "emoji": o.get("emoji"),
                     "params": _params_for(template, dynamic=dynamic),
-                    "dynamic": dynamic})
+                    "dynamic": dynamic, "made": n not in OVERLAYS,
+                    "about": o.get("about")})
     return out
 
 
-def overlays_have_dynamic(overlays: list | None) -> bool:
-    """True if any of these overlays fetches live data (weather)."""
-    return any("build" in (OVERLAYS.get(n) or {}) for n, _ in norm_overlays(overlays))
+def refresh_every(background: str, overlays: list | None) -> int | None:
+    """Seconds between updates for a scene with live data; None without any."""
+    if "build" in BACKGROUNDS.get(background, {}):
+        return flights.POLL_S
+    # Only built-ins can be dynamic; a made item is always plain layers.
+    if any("build" in OVERLAYS.get(n, {}) for n, _ in norm_overlays(overlays)):
+        return _FORECAST_TTL_S
+    return None
+
+
+def fetch_live(background: str) -> None:
+    """Do a live background's network work, ahead of compose(). Slow."""
+    if background == "flights" and WEATHER_LAT is not None and WEATHER_LON is not None:
+        flights.poll(WEATHER_LAT, WEATHER_LON, FLIGHT_MILES)

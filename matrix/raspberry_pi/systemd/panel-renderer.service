@@ -13,6 +13,8 @@ Environment=PANEL_BACKEND=rgbmatrix
 Environment=PANEL_SOCK=/run/panel/panel.sock
 Environment=PANEL_FONTS_DIR=/home/mlavinder/rpi-rgb-led-matrix/fonts
 Environment=PANEL_ASSETS_DIR=/home/mlavinder/delia/matrix/assets
+# GIFs the ask box made. Written by panel-api, only ever read here.
+Environment=PANEL_LIBRARY_ASSETS_DIR=/var/lib/delia/assets
 ExecStart=/usr/bin/python3 -m panel.daemon
 Restart=always
 RestartSec=2

@@ -1,5 +1,12 @@
 # delia
 
+**Phone UI: <http://delia.local:8080>** — served by `panel-api` on the Pi.
+LAN/VPN only (no app-level auth; don't expose it publicly). If `delia.local`
+doesn't resolve on a device (some phones and VPNs don't do mDNS), use the Pi's
+IP instead — `http://<pi-ip>:8080`; `ping delia.local` from a Mac shows it. For client
+development, `cd web_app/client && pnpm dev` serves it at
+<http://localhost:5173> and proxies `/api` to the Pi.
+
 Personal Raspberry Pi projects. The main one is an **LED matrix display** — a
 128×64 RGB HUB75 panel driven by a Pi 3 A+, controllable from your phone.
 

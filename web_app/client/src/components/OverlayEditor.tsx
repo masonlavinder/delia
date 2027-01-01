@@ -5,6 +5,8 @@ type Props = {
   /** Current overrides for this overlay (empty = every param at its default). */
   values: Record<string, ParamValue>
   onChange: (key: string, value: ParamValue) => void
+  /** Present only on overlays the ask box made; built-ins can't be deleted. */
+  onRemove?: () => void
 }
 
 function rgbToHex(rgb: [number, number, number]): string {
@@ -26,7 +28,7 @@ function hexToRgb(hex: string): [number, number, number] {
 /** Inline editor for one active overlay: a control per tunable parameter
  * (text line, colour swatch, font dropdown, position sliders), driven by the
  * server's spec. Reads as a spec table — label left, value right. */
-export function OverlayEditor({ overlay, values, onChange }: Props) {
+export function OverlayEditor({ overlay, values, onChange, onRemove }: Props) {
   const entries = Object.entries(overlay.params)
   if (entries.length === 0) return null
 
@@ -37,6 +39,11 @@ export function OverlayEditor({ overlay, values, onChange }: Props) {
           <span className="emoji-sm" aria-hidden="true">{overlay.emoji}</span>
         )}
         <span className="mono-label">{overlay.name}</span>
+        {onRemove && (
+          <button type="button" className="editor-remove mono-label" onClick={onRemove}>
+            delete
+          </button>
+        )}
       </div>
 
       {entries.map(([key, spec]) => {

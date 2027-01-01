@@ -111,6 +111,10 @@
     /* Touch targets. Below this a thumb misses in the dark. */
     --hit: 44px;
 
+    /* One knurl pitch of travel, looped, while the server works. Slow enough to
+       read as a part turning rather than as an alarm. */
+    --dur-work: 900ms;
+
     /* iOS zooms the page when a focused input is under 16px. The studio's
        --text-base is 15px, so text fields opt out of the scale on purpose. */
     --text-field: 16px;

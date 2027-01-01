@@ -162,11 +162,39 @@
   .scene:hover { --face: var(--surface-raise); }
   .scene:active { --face: var(--surface-raise); }
 
+  /* Live data from the network wears the second hue, as the chips do. */
+  .scene.external .mono-label { color: var(--text-external); }
+
   .scene.active {
     background: var(--lavinder-600);
     --face: var(--lavinder-900);
     color: var(--text-accent);
   }
+
+  .scene.external.active {
+    background: var(--verdigris-400);
+    --face: var(--verdigris-900);
+  }
+
+  /* A made tile carries its delete control in the corner. */
+  .scene-made {
+    position: relative;
+    display: grid;
+  }
+
+  .scene-remove {
+    position: absolute;
+    top: 0;
+    right: 0;
+    width: var(--hit);
+    height: var(--hit);
+    font-family: var(--font-mono);
+    font-size: var(--text-lg);
+    line-height: 1;
+    color: var(--text-muted);
+  }
+
+  .scene-remove:hover { color: var(--text-primary); }
 
   .emoji {
     font-size: 26px;
@@ -248,7 +276,9 @@
 
   /* ---- ask ------------------------------------------------------------ */
 
+  /* First thing on the page: most visits are to ask for something. */
   .ask {
+    margin-top: var(--space-5);
     display: flex;
     gap: var(--space-2);
   }
@@ -297,6 +327,48 @@
     cursor: default;
   }
 
+  /* ---- working -------------------------------------------------------- */
+  /* The knurl, running. It slides exactly one period, so the loop has no seam,
+     and it only ever slides: the grain is never turned. With reduced motion the
+     grain is still there, standing still, and the readout says the rest. */
+
+  .grain {
+    position: absolute;
+    z-index: -1;
+    inset: 1px;
+    overflow: hidden;
+  }
+
+  .grain::before {
+    --knurl-line: var(--lavinder-600);
+    --knurl-width: 1px;
+
+    content: '';
+    position: absolute;
+    inset: 0 0 0 calc(var(--knurl-row) * -1);
+    background-image:
+      repeating-linear-gradient(
+        45deg,
+        var(--knurl-line) 0 var(--knurl-width),
+        transparent var(--knurl-width) var(--knurl-pitch)),
+      repeating-linear-gradient(
+        -45deg,
+        var(--knurl-line) 0 var(--knurl-width),
+        transparent var(--knurl-width) var(--knurl-pitch));
+    animation: grain-run var(--dur-work) linear infinite;
+  }
+
+  @keyframes grain-run {
+    to { transform: translateX(var(--knurl-row)); }
+  }
+
+  .ask.working .ask-field,
+  .scene.making {
+    background: var(--lavinder-600);
+  }
+
+  .scene.making .mono-label { color: var(--text-primary); }
+
   .ask-go:disabled {
     background: var(--edge);
     --face: var(--surface-panel);
@@ -323,6 +395,15 @@
     border-bottom: var(--hairline);
     margin-bottom: var(--space-1);
   }
+
+  .editor-remove {
+    min-height: var(--hit);
+    margin-left: auto;
+    padding-inline: var(--space-2);
+    color: var(--text-muted);
+  }
+
+  .editor-remove:hover { color: var(--text-primary); }
 
   .field {
     display: flex;
